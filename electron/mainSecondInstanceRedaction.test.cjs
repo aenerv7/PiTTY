@@ -16,6 +16,7 @@ function createHarness() {
   let focusCount = 0;
   const context = vm.createContext({
     ...deepLink,
+    ...require("./autoLaunch.cjs"),
     app: { on: (_event, handler) => { handle = handler; } },
     sshDeepLinkEnabled: false,
     jmsDeepLinkEnabled: false,

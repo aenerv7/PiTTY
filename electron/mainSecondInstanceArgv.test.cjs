@@ -96,6 +96,7 @@ function createOpenTerminalHarness() {
   let focusCount = 0;
   const context = vm.createContext({
     ...deepLink,
+    ...require("./autoLaunch.cjs"),
     app: { on: (_event, handler) => { handle = handler; } },
     sshDeepLinkEnabled: false,
     jmsDeepLinkEnabled: false,
@@ -124,6 +125,17 @@ function createOpenTerminalHarness() {
   vm.runInContext(source.slice(start, end), context);
   return { handle, queued, focused: () => focusCount };
 }
+
+test("a repeated hidden launch leaves the existing window alone until an explicit request", () => {
+  const h = createOpenTerminalHarness();
+  h.handle(null, ["PiTTY", "--hidden"], "", { rawLaunchArgv: ["--hidden"] });
+  h.handle(null, ["PiTTY", "--hidden"], "");
+  assert.equal(h.focused(), 0);
+  h.handle(null, ["PiTTY"], "", { rawLaunchArgv: [] });
+  assert.equal(h.focused(), 1);
+  h.handle(null, ["PiTTY", "--hidden", "--open-terminal-shell", "pwsh"], "");
+  assert.deepEqual(h.queued, [[{ shell: "pwsh" }]]);
+});
 
 test("second-instance shell flag queues a local terminal without a path", () => {
   const h = createOpenTerminalHarness();

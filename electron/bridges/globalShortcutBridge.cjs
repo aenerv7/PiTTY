@@ -1457,9 +1457,16 @@ function destroyTray() {
 
 /** Keep a hidden login launch reachable until its first window is shown. */
 function pinTrayForHiddenLaunch() {
+  if (hiddenLaunchTrayPinned && tray) {
+    return;
+  }
   hiddenLaunchTrayPinned = true;
   if (!tray) {
     createTray();
+  }
+  // Keep the Dock as a recovery path if the menu bar icon failed.
+  if (process.platform === "darwin" && tray && !tray.isDestroyed?.()) {
+    electronModule.app.dock?.hide?.();
   }
 }
 
@@ -1470,6 +1477,9 @@ function pinTrayForHiddenLaunch() {
 function releaseHiddenLaunchTrayPin() {
   if (!hiddenLaunchTrayPinned) return;
   hiddenLaunchTrayPinned = false;
+  if (process.platform === "darwin") {
+    void electronModule.app.dock?.show?.();
+  }
   if (!showTrayIcon) {
     destroyTray();
   }

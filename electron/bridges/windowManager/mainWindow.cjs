@@ -800,9 +800,9 @@ function createMainWindowApi(ctx) {
         win.webContents.setIgnoreMenuShortcuts(false);
       });
     
-      // Restore maximized state if it was saved
+      // maximize() also shows the window. Wait for an explicit show on login.
       if (savedState?.isMaximized && !savedState?.isFullScreen) {
-        win.once("ready-to-show", () => {
+        win.once(startHidden ? "show" : "ready-to-show", () => {
           try {
             win.maximize();
           } catch {
@@ -824,8 +824,13 @@ function createMainWindowApi(ctx) {
         }
       };
     
+      // A never-shown login window has not restored the user's layout yet.
+      let canSaveState = persistWindowState && !startHidden;
+      const currentWindowState = () => canSaveState ? getWindowBoundsState(win, lastNormalBounds) : null;
       const scheduleSaveState = () => {
-        if (!persistWindowState) return;
+        if (!canSaveState) {
+          return;
+        }
         if (saveStateTimer) clearTimeout(saveStateTimer);
         saveStateTimer = setTimeout(() => {
           const state = getWindowBoundsState(win, lastNormalBounds);
@@ -905,7 +910,7 @@ function createMainWindowApi(ctx) {
         if (!isMac && registerAsMainWindow && trackedMainWindowCount <= 1 && !isQuitting && getGlobalShortcutBridge().handleWindowClose(event, win)) {
           // Window was hidden to tray - save state before returning
           if (saveStateTimer) clearTimeout(saveStateTimer);
-          const state = persistWindowState ? getWindowBoundsState(win, lastNormalBounds) : null;
+          const state = currentWindowState();
           if (state) saveWindowStateSync(state);
           hideSettingsWindow();
           return;
@@ -921,7 +926,7 @@ function createMainWindowApi(ctx) {
         }
         thisWindowCloseRequested = true;
         if (saveStateTimer) clearTimeout(saveStateTimer);
-        const state = persistWindowState ? getWindowBoundsState(win, lastNormalBounds) : null;
+        const state = currentWindowState();
         if (pendingWindowStateWrite) {
           event.preventDefault();
           if (state) queuedWindowState = state;
@@ -930,7 +935,7 @@ function createMainWindowApi(ctx) {
               // ignore async write errors before closing
             })
             .finally(() => {
-              const finalState = persistWindowState ? getWindowBoundsState(win, lastNormalBounds) : null;
+              const finalState = currentWindowState();
               if (finalState) saveWindowStateSync(finalState);
               if (registerAsMainWindow) closeSettingsWindow();
               try {
@@ -967,6 +972,7 @@ function createMainWindowApi(ctx) {
       });
 
       win.on("show", () => {
+        canSaveState = persistWindowState;
         safeSend("netcatty:window:shown");
         if (startHidden) {
           // The hidden-launch tray pin exists so a --hidden cold start is

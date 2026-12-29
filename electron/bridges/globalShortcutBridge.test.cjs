@@ -2043,6 +2043,25 @@ test("macOS tray click still opens the panel below a top menu-bar icon", async (
   });
 });
 
+test("macOS hides the Dock only after creating a recovery tray and restores it on show", async () => {
+  await withPlatform("darwin", async () => {
+    const bridge = loadBridge();
+    const electron = createElectronStub();
+    const calls = [];
+    electron.app.dock.hide = () => calls.push(bridge.getTray() ? "hide" : "unreachable");
+    electron.app.dock.show = async () => calls.push("show");
+    bridge.init({ electronModule: electron, getMainWindow: () => null });
+    try {
+      bridge.pinTrayForHiddenLaunch();
+      assert.deepEqual(calls, ["hide"]);
+      bridge.releaseHiddenLaunchTrayPin();
+      assert.deepEqual(calls, ["hide", "show"]);
+    } finally {
+      bridge.cleanup();
+    }
+  });
+});
+
 test("pinTrayForHiddenLaunch creates a tray before settings load", () => {
   const bridge = loadBridge();
   const electronModule = createElectronStub();

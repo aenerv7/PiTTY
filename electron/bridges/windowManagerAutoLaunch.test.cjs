@@ -1,11 +1,14 @@
+const { EventEmitter } = require("node:events");
+const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { createMainWindowApi } = require("./windowManager/mainWindow.cjs");
 
-class BrowserWindowStub {
+class BrowserWindowStub extends EventEmitter {
   constructor() {
-    this._listeners = new Map();
+    super();
     this.webContents = {
       id: 1,
       on() {},
@@ -26,12 +29,6 @@ class BrowserWindowStub {
     };
   }
 
-  on(event, handler) {
-    if (!this._listeners.has(event)) this._listeners.set(event, []);
-    this._listeners.get(event).push(handler);
-  }
-
-  once() {}
   isDestroyed() { return false; }
   isMaximized() { return false; }
   isFullScreen() { return false; }
@@ -40,19 +37,14 @@ class BrowserWindowStub {
   setOpacity() {}
   async loadURL() {}
   close() {}
-
-  /** Test helper: fire a registered event listener, e.g. simulating win.show(). */
-  emit(event) {
-    for (const handler of this._listeners.get(event) || []) handler();
-  }
 }
 
-function createApi({ setupDeferredShow, getGlobalShortcutBridge } = {}) {
+function createApi({ setupDeferredShow, getGlobalShortcutBridge, savedState = null, onSave = () => {}, isQuitting = false } = {}) {
   return createMainWindowApi({
     mainWindow: null,
     electronApp: null,
     currentTheme: "light",
-    isQuitting: false,
+    isQuitting,
     pendingWindowStateWrite: null,
     queuedWindowState: null,
     windowStateCloseRequested: false,
@@ -73,11 +65,11 @@ function createApi({ setupDeferredShow, getGlobalShortcutBridge } = {}) {
     getGlobalShortcutBridge: getGlobalShortcutBridge || (() => ({ handleWindowClose: () => false })),
     debugLog() {},
     resolveFrontendBackgroundColor() { return null; },
-    loadWindowState() { return null; },
+    loadWindowState() { return savedState; },
     getDevRendererBaseUrl(url) { return url; },
-    getWindowBoundsState() { return null; },
-    queueWindowStateSave() {},
-    saveWindowStateSync() {},
+    getWindowBoundsState(win) { return { ...win.getBounds(), isMaximized: win.isMaximized() }; },
+    queueWindowStateSave: onSave,
+    saveWindowStateSync: onSave,
     setupDeferredShow: setupDeferredShow || (() => {}),
     createExternalOnlyWindowOpenHandler() { return {}; },
     createAppWindowOpenHandler() { return {}; },
@@ -113,6 +105,73 @@ async function createWindowWith(api, { startHidden, onRegisterBridge } = {}) {
     },
   );
 }
+
+test("quitting before first show preserves saved maximization and normal bounds", async () => {
+  const savedState = { x: 10, y: 20, width: 1300, height: 800, isMaximized: true };
+  let persisted = savedState;
+  const api = createApi({ savedState, isQuitting: true, onSave: (state) => { persisted = state; } });
+  const win = await createWindowWith(api, { startHidden: true });
+  win.emit("move");
+  win.emit("close", {});
+  assert.deepEqual(persisted, savedState);
+});
+
+for (const trigger of ["renderer", "timeout"]) {
+  test(`an early show releases the tray pin even after deferred ${trigger} readiness`, async () => {
+    const source = readFileSync(require.resolve("./windowManager.cjs"), "utf8");
+    const start = source.indexOf("function setupDeferredShow(");
+    const end = source.indexOf("function resolveRendererReady(", start);
+    assert.ok(start >= 0 && end > start);
+    let pinned = false;
+    const getGlobalShortcutBridge = () => ({
+      pinTrayForHiddenLaunch() { pinned = true; },
+      releaseHiddenLaunchTrayPin() { pinned = false; },
+    });
+    let timeout;
+    const callbacks = new Map();
+    const setupDeferredShow = vm.runInNewContext(`(${source.slice(start, end)})`, {
+      getGlobalShortcutBridge,
+      rendererReadyCallbacksByWebContentsId: callbacks,
+      setTimeout(fn) { timeout = fn; return 1; },
+      clearTimeout() { timeout = null; },
+    });
+    const win = await createWindowWith(createApi({ setupDeferredShow, getGlobalShortcutBridge }), { startHidden: true });
+    assert.equal(pinned, true);
+    win.emit("show");
+    assert.equal(pinned, false);
+    win.emit("ready-to-show");
+    if (trigger === "renderer") {
+      callbacks.get(win.webContents.id)?.();
+    } else {
+      timeout?.();
+    }
+    assert.equal(pinned, false);
+  });
+}
+
+test("hidden startup restores maximization only on the first explicit show", async () => {
+  const api = createApi({ savedState: { isMaximized: true } });
+  const win = await createWindowWith(api, { startHidden: true });
+  let maximizations = 0;
+  win.maximize = () => { maximizations++; };
+
+  win.emit("ready-to-show");
+  assert.equal(maximizations, 0, "maximize would make the hidden window visible");
+  win.emit("show");
+  assert.equal(maximizations, 1);
+  win.emit("show");
+  assert.equal(maximizations, 1);
+});
+
+test("normal startup restores maximization when ready", async () => {
+  const api = createApi({ savedState: { isMaximized: true } });
+  const win = await createWindowWith(api);
+  let maximizations = 0;
+  win.maximize = () => { maximizations++; };
+
+  win.emit("ready-to-show");
+  assert.equal(maximizations, 1);
+});
 
 test("createWindow forwards startHidden to setupDeferredShow", async () => {
   const deferredShowCalls = [];

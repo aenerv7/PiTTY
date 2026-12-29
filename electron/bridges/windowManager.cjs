@@ -810,12 +810,21 @@ function setupDeferredShow(win, { timeoutMs = 3000, waitForRendererReady = true,
   let rendererReady = false;
   let timer = null;
 
-  const showOnce = () => {
-    if (shown) return;
+  const finish = () => {
     shown = true;
     if (timer) clearTimeout(timer);
     timer = null;
     if (webContentsId) rendererReadyCallbacksByWebContentsId.delete(webContentsId);
+  };
+
+  // An explicit reopen can beat renderer readiness. Never re-pin its tray.
+  if (startHidden) {
+    win.once("show", finish);
+  }
+
+  const showOnce = () => {
+    if (shown) return;
+    finish();
     if (startHidden) {
       // Cold start via the OS login item ("--hidden"): stay hidden. The tray
       // icon is guaranteed (and pinned open regardless of close-to-tray)

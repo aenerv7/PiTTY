@@ -720,9 +720,15 @@ function waitForWindowToShow(win) {
 }
 
 let mainWindowStartupPromise = null;
+const windowBootstrap = Promise.withResolvers();
 
 async function createAndShowMainWindow() {
-  if (mainWindowStartupPromise) return mainWindowStartupPromise;
+  // A relaunch can arrive while App Lock settings are still loading. Don't
+  // register the window's IPC handlers until their dependencies are ready.
+  await windowBootstrap.promise;
+  if (mainWindowStartupPromise) {
+    return mainWindowStartupPromise;
+  }
 
   // macOS Dock/tray reopen after every app-content window was closed leaves the
   // process alive with an already-initialized (and possibly unlocked) app-lock
@@ -933,24 +939,18 @@ ipcMain?.handle?.("netcatty:explorerContextMenu:getEnabled", async () => ({
 
 if (ipcMain) registerAutoLaunchHandlers(ipcMain, { app });
 
-// Cold-start only: true when the OS login item launched us hidden (--hidden
-// on Windows, wasOpenedAsHidden on macOS). Consumed exactly once by whichever
-// createAndShowMainWindow() call reaches it first — this is NOT guaranteed to
-// be the default bootstrap call near the bottom of this file: a genuine
-// second instance (or a Dock reopen) can arrive after app.whenReady() but
-// before the bootstrap's own await chain gets there, racing it. Any caller
-// that represents an explicit foreground request (second-instance, activate,
-// deep links, ...) must re-focus after creation regardless of which flag it
-// happened to consume, or a user-triggered relaunch can silently create a
-// hidden window with nothing to show it.
-let consumeColdStartHiddenLaunch = (() => {
-  let pending = wasLaunchedHidden({ argv: process.argv, app });
-  return () => {
-    const value = pending;
-    pending = false;
-    return value;
-  };
-})();
+// Cold-start only: Electron sets wasOpenedAtLogin just before ready on macOS.
+// Read it when creating the first window, not while loading this module.
+// A foreground request (Dock, second instance, deep link) can win the race
+// with bootstrap and must still focus the window after creation.
+let coldStartPending = true;
+function consumeColdStartHiddenLaunch() {
+  if (!coldStartPending) {
+    return false;
+  }
+  coldStartPending = false;
+  return wasLaunchedHidden({ argv: process.argv, app });
+}
 
 async function deliverJmsDeepLink(rawUrl, expectedGeneration = jmsDeepLinkDeliveryGeneration) {
   if (!shouldDeliverJmsDeepLink({
@@ -1391,6 +1391,11 @@ if (!gotLock) {
       }
       return;
     }
+    // A repeated login launch is not a foreground request. Only inspect
+    // the incoming argv, never the primary process's macOS login state.
+    if (wasLaunchedHidden({ argv: secondInstanceArgv })) {
+      return;
+    }
     if (!focusMainWindow()) {
       // Window is missing or crashed — try to recreate it. Same
       // hidden-launch race guard as above: this is an explicit foreground
@@ -1412,6 +1417,7 @@ if (!gotLock) {
   perfTrace.mark("main:modules-loaded");
   app.whenReady().then(async () => {
     perfTrace.mark("main:when-ready");
+    app.on("activate", onActivate);
     registerAppProtocol();
     registerMediaProtocol();
     const initialSshDeepLinkPreference = applyInitialSshDeepLinkPreference({
@@ -1601,6 +1607,7 @@ if (!gotLock) {
     });
 
     // Create the main window
+    windowBootstrap.resolve();
     void createAndShowMainWindow().then(async (win) => {
       // Empty cold-start queues would otherwise notify immediately (before the
       // renderer subscribes). Wait for ready, then drain, then settle.
@@ -1645,7 +1652,7 @@ if (!gotLock) {
     });
 
     // Re-create or focus window on macOS dock click
-    app.on("activate", () => {
+    function onActivate() {
       try {
         void app.dock?.show?.();
       } catch {
@@ -1680,7 +1687,7 @@ if (!gotLock) {
           try { app.quit(); } catch {}
         }
       });
-    });
+    }
 
     app.on("hide", () => {
       handleAppHide(appLockController);

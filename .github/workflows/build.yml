@@ -262,6 +262,39 @@ jobs:
           Set-ItemProperty $key DisplayVersion '0.0.0'
           if ((Install-AndCheck) -ne $key) { throw 'Uninstall key changed during update' }
 
+      - name: Verify Windows login launch and manual reopen
+        if: matrix.name == 'windows'
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $exe = (Resolve-Path 'release/win-unpacked/PiTTY.exe').Path
+          $profileDir = Join-Path $env:RUNNER_TEMP 'PiTTY-login-test'
+          New-Item -ItemType Directory -Path $profileDir | Out-Null
+          @{ width = 1200; height = 750; isMaximized = $true } | ConvertTo-Json |
+            Set-Content (Join-Path $profileDir 'window-state.json') -Encoding utf8NoBOM
+          $profileArg = "--user-data-dir=`"$profileDir`""
+          $app = Start-Process $exe -ArgumentList $profileArg, '--hidden' -PassThru
+          function Check-Window {
+            $app.Refresh()
+            if ($app.HasExited) { throw "PiTTY exited: $($app.ExitCode)" }
+            return $app.MainWindowHandle -ne [IntPtr]::Zero
+          }
+
+          # Cover renderer readiness, the fallback timer and a second login launch.
+          foreach ($launch in 1..2) {
+            if ($launch -eq 2) { Start-Process $exe -ArgumentList $profileArg, '--hidden' }
+            1..50 | ForEach-Object {
+              if (Check-Window) { throw 'Login launch showed a window' }
+              Start-Sleep -Milliseconds 100
+            }
+          }
+          Start-Process $exe -ArgumentList $profileArg
+          foreach ($attempt in 1..100) {
+            if (Check-Window) { Write-Host 'Manual reopen showed the original window'; return }
+            Start-Sleep -Milliseconds 100
+          }
+          throw 'Manual launch did not open the hidden window'
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
         with:

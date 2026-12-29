@@ -2,6 +2,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
+
+const { wasLaunchedHidden } = require("./autoLaunch.cjs");
 
 const { getReusableMainWindow } = require("./mainWindowReuse.cjs");
 
@@ -136,6 +139,60 @@ test("getReusableMainWindow returns null when the window manager is unavailable"
     null,
   );
   assert.equal(getReusableMainWindow(), null);
+});
+
+for (const platform of ["darwin", "win32"]) {
+  test(`${platform}: login hides only the first window; manual launch stays visible`, () => {
+    const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
+    const start = source.indexOf("if (ipcMain) registerAutoLaunchHandlers(");
+    const end = source.indexOf("async function deliverJmsDeepLink(", start);
+    assert.ok(start >= 0 && end > start);
+
+    for (const launch of ["login", "manual"]) {
+      const login = launch === "login";
+      // Electron sets wasOpenedAtLogin just before it emits ready on macOS.
+      let ready = false;
+      const consume = vm.runInNewContext(`${source.slice(start, end)}\nconsumeColdStartHiddenLaunch`, {
+        ipcMain: null,
+        app: { getLoginItemSettings: () => ({ openAtLogin: true, wasOpenedAtLogin: ready && login }) },
+        process: { argv: login && platform === "win32" ? ["PiTTY", "--hidden"] : ["PiTTY"] },
+        wasLaunchedHidden: (options) => wasLaunchedHidden({ ...options, platform }),
+      });
+
+      ready = true;
+      assert.equal(consume(), login);
+      assert.equal(consume(), false, "reopening a window should be visible");
+    }
+  });
+}
+
+test("early foreground requests wait for App Lock initialization and share the login window", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8");
+  const start = source.indexOf("let mainWindowStartupPromise =");
+  const end = source.indexOf("let sshDeepLinkEnabled =", start);
+  const bootstrap = source.indexOf("// Create the main window", end);
+  const launch = source.indexOf("void createAndShowMainWindow()", bootstrap);
+  assert.ok(start >= 0 && end > start && bootstrap > end && launch > bootstrap);
+  const windows = [];
+  const context = vm.createContext({
+    isDev: false,
+    hasNoUsableAppContentWindows: () => false,
+    getAppLockReopenWindows: () => [],
+    getReusableMainWindow: () => null,
+    getWindowManager: () => ({ waitForRendererReady: async () => {} }),
+    consumeColdStartHiddenLaunch: () => true,
+    processErrorController: { beginMainWindowStartup() {}, completeMainWindowStartup() {} },
+    createWindow: async () => { windows.push({}); return windows.at(-1); },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  const early = context.createAndShowMainWindow();
+  await Promise.resolve();
+  assert.equal(windows.length, 0, "must not register bridges before App Lock loads");
+  vm.runInContext(source.slice(bootstrap, launch), context);
+  const login = context.createAndShowMainWindow();
+  assert.equal(await early, await login);
+  assert.equal(windows.length, 1);
+  assert.ok(source.indexOf('app.on("activate"') < source.indexOf("await appLockSettingsStore.load()"));
 });
 
 test("createAndShowMainWindow reuses a main window before creating another one", () => {
